@@ -3,4 +3,4 @@ numpy
 pandas
 pillow
 tensorflow
-gdown
+gdown==6.5.2
