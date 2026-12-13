@@ -1,6 +1,8 @@
 import json
+import re
+import urllib.request
+from http.cookiejar import CookieJar
 from pathlib import Path
-import gdown
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -74,9 +76,8 @@ BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "best_model.keras"
 LABELS_PATH = BASE_DIR / "class_names.json"
 
-# Link unduhan otomatis dari Google Drive
+# Konfigurasi Google Drive
 GDRIVE_FILE_ID = "1OzoOZwHpFZYd_TRvIQeqoAmjDI1W_Ya0"
-GDRIVE_URL = f"https://drive.google.com/uc?id={GDRIVE_FILE_ID}"
 
 FALLBACK_CLASSES = [
     "Bacterial_spot",
@@ -91,6 +92,49 @@ FALLBACK_CLASSES = [
     "healthy",
 ]
 
+
+def download_from_gdrive(file_id: str, dest_path: Path):
+    """Mengunduh file dari Google Drive memakai urllib bawaan Python (termasuk penanganan konfirmasi virus scan)."""
+    cj = CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    opener.addheaders = [("User-Agent", "Mozilla/5.0")]
+
+    base_url = f"https://drive.google.com/uc?export=download&id={file_id}"
+    response = opener.open(base_url)
+    content_type = response.headers.get("Content-Type", "")
+
+    # Jika Google Drive menampilkan halaman konfirmasi unduhan file besar (text/html)
+    if "text/html" in content_type:
+        html = response.read().decode("utf-8", errors="ignore")
+
+        # Cek token konfirmasi dari form/link halaman Google Drive
+        confirm_match = re.search(r'name="confirm"\s+value="([^"]+)"', html)
+        uuid_match = re.search(r'name="uuid"\s+value="([^"]+)"', html)
+
+        if confirm_match:
+            confirm_token = confirm_match.group(1)
+            uuid_param = f"&uuid={uuid_match.group(1)}" if uuid_match else ""
+            download_url = (
+                f"https://drive.usercontent.google.com/download"
+                f"?id={file_id}&export=download&confirm={confirm_token}{uuid_param}"
+            )
+            response = opener.open(download_url)
+        else:
+            # Alternatif URL langsung drive.usercontent
+            fallback_url = (
+                f"https://drive.usercontent.google.com/download"
+                f"?id={file_id}&export=download&confirm=t"
+            )
+            response = opener.open(fallback_url)
+
+    with open(dest_path, "wb") as f:
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+
+
 # Sidebar informasi proyek & panduan singkat
 with st.sidebar:
     st.header("Informasi Model")
@@ -104,114 +148,4 @@ with st.sidebar:
     st.write("3. Periksa persentase keyakinan dan distribusi skor di grafik.")
 
 
-@st.cache_resource
-def load_assets():
-    if not MODEL_PATH.exists():
-        with st.spinner("Mengunduh model dari Google Drive (hanya sekali saat awal)..."):
-            gdown.download(GDRIVE_URL, str(MODEL_PATH), quiet=False)
-
-    if not MODEL_PATH.exists():
-        st.error("Gagal mengunduh model dari Google Drive. Pastikan akses link sudah publik (Anyone with the link).")
-        st.stop()
-
-    m = tf.keras.models.load_model(str(MODEL_PATH), compile=False)
-
-    if LABELS_PATH.exists():
-        with open(LABELS_PATH, "r", encoding="utf-8") as f:
-            labels = json.load(f)
-    else:
-        labels = FALLBACK_CLASSES
-
-    return m, labels
-
-
-model, class_names = load_assets()
-
-# Header utama
-st.markdown(
-    """
-    <div class="main-header">
-        <h1>🍅 Klasifikasi Penyakit Daun Tomat</h1>
-        <p>Aplikasi Web Testing berbasis EfficientNetB0 (100 Epoch) • Tugas UAS Citra Digital</p>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-uploaded_file = st.file_uploader(
-    "Unggah gambar daun tomat",
-    type=["jpg", "jpeg", "png"],
-    help="Pilih file gambar daun tomat dari komputer Anda",
-)
-
-if uploaded_file is not None:
-    col_img, col_res = st.columns([1, 1.25], gap="large")
-
-    image = Image.open(uploaded_file).convert("RGB")
-
-    with col_img:
-        st.subheader("Citra Masukan")
-        st.image(
-            image,
-            caption=f"File: {uploaded_file.name}",
-            use_container_width=True,
-        )
-
-    with col_res:
-        st.subheader("Hasil Analisis")
-        with st.spinner("Sedang menganalisis citra daun tomat..."):
-            img_resized = image.resize((224, 224))
-            arr = tf.keras.utils.img_to_array(img_resized)
-            arr = preprocess_input(arr)
-            batch = np.expand_dims(arr, axis=0)
-
-            preds = model.predict(batch, verbose=0)[0]
-
-            if len(class_names) != len(preds):
-                labels = [f"Kelas_{i}" for i in range(len(preds))]
-            else:
-                labels = class_names
-
-            top_idx = int(np.argmax(preds))
-            top_label = str(labels[top_idx]).replace("_", " ")
-            confidence = float(preds[top_idx]) * 100.0
-
-            st.markdown(
-                f"""
-                <div class="result-card">
-                    <div class="result-label">Prediksi Utama</div>
-                    <p class="result-value">{top_label}</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-            m1, m2 = st.columns(2)
-            m1.metric("Tingkat Keyakinan", f"{confidence:.2f}%")
-            m2.metric("Jumlah Kelas", f"{len(labels)} Kelas")
-
-            st.progress(min(max(confidence / 100.0, 0.0), 1.0))
-
-    st.divider()
-    st.subheader("Probabilitas Seluruh Kelas")
-
-    df_probs = (
-        pd.DataFrame(
-            {
-                "Kelas": [str(lbl).replace("_", " ") for lbl in labels],
-                "Probabilitas (%)": [round(float(p) * 100.0, 2) for p in preds],
-            }
-        )
-        .sort_values(by="Probabilitas (%)", ascending=False)
-        .reset_index(drop=True)
-    )
-
-    tab_chart, tab_table = st.tabs(["📊 Grafik Batang", "📋 Tabel Skor"])
-
-    with tab_chart:
-        st.bar_chart(df_probs.set_index("Kelas")["Probabilitas (%)"], height=320)
-
-    with tab_table:
-        st.dataframe(df_probs, use_container_width=True, hide_index=True)
-else:
-    st.info("Silakan unggah gambar daun tomat terlebih dahulu untuk melihat hasil prediksi dan grafik probabilitas.")
+@st.cache_
