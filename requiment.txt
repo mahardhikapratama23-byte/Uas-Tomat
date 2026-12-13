@@ -1,7 +1,6 @@
 streamlit
-numpy==2.5.4
-pandas==3.0.2
-pip==25.3
+numpy
+pandas
+pillow
 tensorflow
-dateutil==2.9.0.post0
 gdown
